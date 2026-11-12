@@ -163,9 +163,7 @@ identical random controls. Both methods give the same projections.
 
 Version 0.1. Binary targets with binary provenance
 (observational, target-conditional localization of any rank; rank 1 as in the
-paper) or `K` paired views. Not supported in this version: multiclass targets
-(audit one class against the rest), regression endpoints, and pooling several
-encoders into one verdict.
+paper) or `K` paired views.
 
 ## License
 

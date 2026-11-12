@@ -1,10 +1,12 @@
 # Changelog
 
+## 0.1.2
+
+Documentation only; same code as 0.1.0. Shorter Status section in the README.
+
 ## 0.1.1
 
-Documentation only; same code as 0.1.0. The README now states which cases
-this version does not support (multiclass targets, regression endpoints,
-pooling several encoders into one verdict) instead of listing them as planned.
+Documentation only; same code as 0.1.0.
 
 ## 0.1.0
 

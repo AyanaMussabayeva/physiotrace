@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1
+
+Documentation only; same code as 0.1.0. The README now states which cases
+this version does not support (multiclass targets, regression endpoints,
+pooling several encoders into one verdict) instead of listing them as planned.
+
 ## 0.1.0
 
 First release: `pip install physiotrace`. Same code as 0.1.0a1.

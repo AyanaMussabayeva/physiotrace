@@ -72,3 +72,55 @@ def test_paired_audit_requires_val_or_fixed_c():
         pt.audit_paired(train, test, n_bootstrap=0)
     report = pt.audit_paired(train, test, C=1.0, n_bootstrap=0, compute_lpi=False)
     assert np.isnan(report.G_ci[0])
+
+
+def test_report_remedy_is_the_audited_removal_and_works_on_raw_embeddings():
+    data = make_observational(n=3_000, dim=12, seed=31)
+    shift = 5.0  # uncentred embeddings: a removal applied without the audit's standardization would move every row
+    train, test = data.train_test()
+    train = pt.Split(train.embeddings + shift, train.y, train.u, train.clusters)
+    test = pt.Split(test.embeddings + shift, test.y, test.u, test.clusters)
+    report = pt.audit_observational(train, test, n_bootstrap=200)
+    assert report.verdict is pt.Verdict.REMEDY_CERTIFIED
+    assert "report.remedy.apply" in report.summary()
+
+    cleaned_train, cleaned_test = report.remedy.apply(train.embeddings), report.remedy.apply(test.embeddings)
+    assert np.allclose(cleaned_train.mean(axis=0), train.embeddings.mean(axis=0), atol=1e-8)  # no offset
+    assert np.allclose(report.remedy.apply(test.embeddings[0]), cleaned_test[0])  # one vector is one record
+    after = pt.audit_observational(
+        pt.Split(cleaned_train, train.y, train.u, train.clusters), pt.Split(cleaned_test, test.y, test.u, test.clusters),
+        n_bootstrap=200,
+    )
+    assert after.verdict is pt.Verdict.NO_RELIANCE and abs(after.G) < 0.01
+
+    refit = pt.observational_remedy(train.embeddings, train.y, train.u)
+    assert np.allclose(refit.apply(test.embeddings), cleaned_test)
+
+
+def test_crossfit_has_no_single_remedy_and_paired_has_one():
+    data = make_observational(n=2_000, dim=12, seed=32)
+    crossfit = pt.audit_observational_crossfit(
+        data.embeddings, data.y, data.u, folds=data.folds, clusters=data.clusters, n_bootstrap=100
+    )
+    assert crossfit.remedy is None
+    train, val, test = make_paired(n_records=300, dim=8, seed=1)
+    paired = pt.audit_paired(train, test, val=val, n_bootstrap=100)
+    assert paired.remedy.apply(test.embeddings).shape == np.asarray(test.embeddings).shape
+
+
+def test_control_head_that_degrades_is_flagged():
+    # the provenance direction carries task signal for every head, so the control head falls too
+    data = make_observational(n=4_000, dim=12, seed=33, entangled=True, odds_ratio=20.0, provenance_strength=3.0)
+    train, test = data.train_test()
+    report = pt.audit_observational(train, test, n_bootstrap=200)
+    flagged = [f for f in report.findings if f.code == "control_head_degrades"]
+    assert flagged and report.details["control_drop"] >= 0.05
+    clean = pt.audit_observational(*make_observational(n=3_000, dim=12, seed=31).train_test(), n_bootstrap=200)
+    assert not [f for f in clean.findings if f.code == "control_head_degrades"]
+
+
+def test_scores_instead_of_embeddings_are_rejected():
+    train, test = make_observational(n=1_500, dim=12, seed=3).train_test()
+    logits = lambda s: pt.Split(s.embeddings[:, :1], s.y, s.u, s.clusters)  # noqa: E731
+    with pytest.raises(ValueError, match="penultimate layer"):
+        pt.audit_observational(logits(train), logits(test))

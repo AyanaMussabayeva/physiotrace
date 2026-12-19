@@ -9,7 +9,15 @@ within a declared utility margin.
 from . import bootstrap, intervene, metrics, recover, stress, synthetic, weights
 from .audit import PairedSplit, Split, audit_observational, audit_observational_crossfit, audit_paired
 from .diagnostics import Finding, Gates, PhysioTraceWarning
-from .intervene import Subspace, Whitening, conditional_direction, paired_subspace, random_subspaces
+from .intervene import (
+    Remedy,
+    Subspace,
+    Whitening,
+    conditional_direction,
+    observational_remedy,
+    paired_subspace,
+    random_subspaces,
+)
 from .metrics import weighted_auroc
 from .recover import LPIResult, fit_calibrated_probe, lpi
 from .report import AuditReport
@@ -35,6 +43,7 @@ __all__ = [
     "Finding",
     "Gates",
     "PhysioTraceWarning",
+    "Remedy",
     "Split",
     "audit_observational_crossfit",
     "LPIResult",
@@ -54,6 +63,7 @@ __all__ = [
     "independence_weights",
     "intervene",
     "lpi",
+    "observational_remedy",
     "metrics",
     "observational_regimes",
     "paired_subspace",

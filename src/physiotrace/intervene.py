@@ -14,6 +14,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from sklearn.linear_model import LogisticRegression
+from sklearn.preprocessing import StandardScaler
 
 from ._validation import as_codes, as_matrix, same_length
 from .weights import independence_weights
@@ -97,7 +98,12 @@ class Subspace:
         return int(self.basis.shape[1])
 
     def remove(self, values) -> np.ndarray:
-        """Apply ``T_U`` and return embeddings in their original coordinates."""
+        """Remove the subspace from each row and return embeddings in the coordinates they came in.
+
+        ``values`` must be in the coordinates the subspace was localized in. The
+        observational audit localizes on standardized embeddings, so use
+        :class:`Remedy` (``report.remedy.apply``) for raw embeddings.
+        """
 
         data = as_matrix(values, name="embeddings")
         forward = self.whitening.matrix @ self.basis
@@ -109,6 +115,48 @@ class Subspace:
 
         whitened = self.whitening.transform(values)
         return float(np.square(whitened @ self.basis).sum() / np.square(whitened).sum())
+
+
+@dataclass(frozen=True)
+class Remedy:
+    """The removal an audit evaluated, ready for new embeddings.
+
+    ``apply`` takes raw embeddings (the same layer and preprocessing as the
+    audited ones) and returns them with the localized provenance component
+    removed, in the same coordinates, so an existing task head can read them
+    unchanged. Use it only when the verdict is ``REMEDY_CERTIFIED``. The object
+    pickles, so it can be saved next to the model.
+    """
+
+    subspace: Subspace
+    scaler: StandardScaler | None = None  # training standardization of the observational audit; None for paired
+
+    def apply(self, embeddings) -> np.ndarray:
+        if hasattr(embeddings, "detach"):  # torch tensor
+            embeddings = embeddings.detach().cpu().numpy()
+        array = np.asarray(embeddings, dtype=np.float64)
+        h = as_matrix(np.atleast_2d(array), name="embeddings")  # one vector is one record
+        if self.scaler is None:
+            out = self.subspace.remove(h)
+        else:
+            out = self.scaler.inverse_transform(self.subspace.remove(self.scaler.transform(h)))
+        return out[0] if array.ndim == 1 else out
+
+
+def observational_remedy(embeddings, y, u, *, rank: int = 1, C: float = 1.0) -> Remedy:
+    """Fit the removal of :func:`physiotrace.audit_observational` on the given records.
+
+    Standardizes the embeddings and localizes the provenance factor
+    conditionally on the target, exactly as the audit does on its training
+    records. Use it to deploy after a cross-fitted audit, which fits one
+    removal per fold and so returns none: fit here on all records with the
+    audited ``rank`` and ``C``. ``y`` and ``u`` are 0/1 codes.
+    """
+
+    h = as_matrix(embeddings, name="embeddings")
+    scaler = StandardScaler().fit(h)
+    subspace, _ = conditional_direction(scaler.transform(h), y, u, rank=rank, C=C)
+    return Remedy(subspace, scaler)
 
 
 def _orthonormal(directions: np.ndarray) -> np.ndarray:
@@ -195,7 +243,10 @@ def conditional_direction(
     residual = h - class_means(h, y)[y]
     whitening = Whitening.fit(residual)
     if not 1 <= rank < whitening.rank:
-        raise ValueError(f"rank must lie in [1, {whitening.rank - 1}].")
+        raise ValueError(
+            f"rank must lie in [1, {whitening.rank - 1}]: the embeddings span {whitening.rank} dimension(s) once "
+            "class means are removed. Pass a representation, not logits or probabilities."
+        )
     whitened = whitening.transform(residual)
     weights = independence_weights(y, u)
     basis = np.zeros((whitening.rank, 0))
@@ -230,10 +281,12 @@ def random_subspaces(whitening: Whitening, rank: int, n: int, *, seed: int) -> l
 
 
 __all__ = [
+    "Remedy",
     "Subspace",
     "Whitening",
     "class_means",
     "conditional_direction",
+    "observational_remedy",
     "paired_subspace",
     "random_subspaces",
 ]

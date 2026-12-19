@@ -7,11 +7,33 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
+from .intervene import Remedy
 from .verify import Decision, Verdict
 
 
 @dataclass(frozen=True)
 class AuditReport:
+    """Result of an audit; ``print(report)`` gives the summary.
+
+    The audit fits its own two linear heads on the embeddings: an exposed head
+    on the association as it is in the training records, and a control head
+    with weights that make provenance independent of the target. ``G`` is how
+    much more AUROC the exposed head loses than the control head when only
+    the association is reversed on the same test records.
+
+    ``verdict`` is ``NO_RELIANCE`` unless ``G >= epsilon`` and the lower bound
+    of ``G_ci`` is above zero. The remedy is certified when ``G_after`` is
+    below every value in ``G_random`` and the lower bound of
+    ``utility_change_ci`` is at least ``-delta``.
+
+    ``remedy`` is the fitted removal; when the verdict is
+    ``REMEDY_CERTIFIED``, ``report.remedy.apply(new_embeddings)`` applies it.
+    It is ``None`` for a cross-fitted audit with several folds (see
+    :func:`physiotrace.observational_remedy`). ``aurocs`` holds every head's
+    AUROC in every regime, ``findings`` the validity checks, ``details`` the
+    label coding (``levels``) and per-fold or paired extras.
+    """
+
     mode: str
     decision: Decision
     G: float
@@ -33,6 +55,7 @@ class AuditReport:
     aurocs: pd.DataFrame
     details: dict = field(default_factory=dict)
     findings: tuple = ()
+    remedy: Remedy | None = None
 
     @property
     def verdict(self) -> Verdict:
@@ -108,6 +131,8 @@ class AuditReport:
             f"            safe: {'yes' if d.safe else 'no'}"
             f" ({self.utility_metric} change {self.utility_change:+.4f}{ci(self.utility_change_ci)}, delta = {self.delta:g})"
         )
+        if d.specific and d.safe and self.remedy is not None:
+            lines.append("  Apply     report.remedy.apply(new_embeddings)")
         return "\n".join(lines + self._finding_lines())
 
     def _finding_lines(self) -> list[str]:

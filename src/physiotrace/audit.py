@@ -26,7 +26,7 @@ import numpy as np
 import pandas as pd
 from sklearn.preprocessing import StandardScaler
 
-from ._validation import as_matrix, encode, same_length
+from ._validation import as_embeddings, encode, same_length
 from .bootstrap import cluster_bootstrap_counts, percentile_interval
 from .diagnostics import (
     Gates,
@@ -34,6 +34,7 @@ from .diagnostics import (
     check_bootstrap,
     check_cells,
     check_class_counts,
+    check_control_drop,
     check_clusters_given,
     check_convergence,
     check_grid_edge,
@@ -41,7 +42,7 @@ from .diagnostics import (
     emit,
 )
 from .heads import fit_linear_head
-from .intervene import class_means, conditional_direction, paired_subspace, random_subspaces
+from .intervene import Remedy, class_means, conditional_direction, paired_subspace, random_subspaces
 from .metrics import weighted_auroc
 from .recover import lpi as _lpi
 from .report import AuditReport
@@ -74,8 +75,13 @@ def _check_regimes(names) -> None:
 class Split:
     """Records of one split for an observational audit: one row per record.
 
-    ``clusters`` identifies who each record belongs to (patient, subject); it
-    is the bootstrap unit and must not be shared between train and test.
+    ``embeddings`` is the representation a task head reads, shape ``(n, d)``:
+    for a network, the output of the layer just before the classification
+    layer, computed with the encoder frozen. Not logits, probabilities, or raw
+    inputs. ``y`` is the binary target and ``u`` the binary provenance label
+    (any two values each). ``clusters`` identifies who each record belongs to
+    (patient, subject); it is the bootstrap unit and must not be shared
+    between train and test.
     """
 
     embeddings: np.ndarray
@@ -87,11 +93,14 @@ class Split:
 def audit_observational(train: Split, test: Split, **options) -> AuditReport:
     """Audit reliance on a naturally associated binary provenance factor, on one train/test split.
 
-    Heads, standardization, and the provenance localization are fitted on
-    ``train``; the stress, intervention, and verification are evaluated on
-    ``test``. Keyword options are those of :func:`audit_observational_crossfit`
-    (``epsilon``, ``delta``, ``C``, ``rank``, ``n_random``, ``n_bootstrap``,
-    ``gates``, ...), except the fold arguments.
+    The audit fits its own linear heads on the embeddings; it does not read
+    the head of your model. Heads, standardization, and the provenance
+    localization are fitted on ``train``; the stress, intervention, and
+    verification are evaluated on ``test``. Neither split should contain
+    records the encoder was trained on. Keyword options are those of
+    :func:`audit_observational_crossfit` (``epsilon``, ``delta``, ``C``,
+    ``rank``, ``n_random``, ``n_bootstrap``, ``gates``, ...), except the fold
+    arguments. ``report.remedy`` holds the fitted removal.
     """
 
     for name in ("folds", "test_folds", "design"):
@@ -110,7 +119,7 @@ def audit_observational(train: Split, test: Split, **options) -> AuditReport:
     else:
         clusters = np.arange(n_train + n_test)
     return audit_observational_crossfit(
-        np.concatenate([as_matrix(train.embeddings, name="train.embeddings"), as_matrix(test.embeddings, name="test.embeddings")]),
+        np.concatenate([as_embeddings(train.embeddings, name="train.embeddings"), as_embeddings(test.embeddings, name="test.embeddings")]),
         np.concatenate([np.asarray(train.y), np.asarray(test.y)]),
         np.concatenate([np.asarray(train.u), np.asarray(test.u)]),
         folds=np.r_[np.zeros(n_train, dtype=np.int64), np.ones(n_test, dtype=np.int64)],
@@ -191,7 +200,7 @@ def audit_observational_crossfit(
     """
 
     gates = Gates() if gates is None else gates
-    h = as_matrix(embeddings, name="embeddings")
+    h = as_embeddings(embeddings, name="embeddings")
     y_codes, y_found = encode(y, y_levels)
     u_codes, u_found = encode(u, u_levels)
     folds = np.asarray(folds)
@@ -232,6 +241,7 @@ def audit_observational_crossfit(
     random_scores: dict[tuple, list[np.ndarray]] = {}
     tables_by_fold: dict = {}
     accessibility: list[float] = []
+    remedies: list[Remedy] = []
     fold_rows = []
     for index, fold in enumerate(fold_levels):
         test = folds == fold
@@ -269,6 +279,7 @@ def audit_observational_crossfit(
         )
 
         subspace, probe = conditional_direction(z_train, y_train, u_train, rank=rank, C=C)
+        remedies.append(Remedy(subspace, scaler))
         residual_test = z_test - class_means(z_train, y_train)[y_test]
         device_score = probe.predict_proba(subspace.whitening.transform(residual_test))[:, 1]
         accessibility.append(_conditional_auroc(u_test, y_test, device_score))
@@ -315,6 +326,8 @@ def audit_observational_crossfit(
 
     g_full, g_targeted = g_draws(FULL), g_draws(TARGETED)
     utility = auc[(CONTROL, TARGETED, "independent")] - auc[(CONTROL, FULL, "independent")]
+    control_drop = float(auc[(CONTROL, FULL, "aligned")][0] - auc[(CONTROL, FULL, "reversed")][0])
+    findings += check_control_drop(control_drop, float(g_full[0]), epsilon=epsilon, gates=gates)
 
     g_random = np.zeros(n_random)
     for fold in fold_levels:
@@ -343,7 +356,8 @@ def audit_observational_crossfit(
         utility_metric="control-head AUROC, independent regime",
         recover={"conditional_accessibility_auroc": float(np.mean(accessibility))},
         aurocs=aurocs,
-        details={"folds": pd.DataFrame(fold_rows), "levels": {"y": y_found, "u": u_found}},
+        details={"folds": pd.DataFrame(fold_rows), "levels": {"y": y_found, "u": u_found}, "control_drop": control_drop},
+        remedy=remedies[0] if len(remedies) == 1 else None,  # one removal per fold: nothing single to deploy
         rank=rank,
         epsilon=epsilon,
         delta=delta,
@@ -477,6 +491,8 @@ def audit_paired(
 
     g_full, g_targeted = g_value(FULL), g_value(TARGETED)
     g_random = np.array([g_value(("random", j), point_only=True) for j in range(n_random)])
+    control_drop = float(np.mean([auc(CONTROL, FULL, g, "aligned", True) - auc(CONTROL, FULL, g, "reversed", True) for g in range(k)]))
+    findings += check_control_drop(control_drop, float(np.atleast_1d(g_full)[0]), epsilon=epsilon, gates=gates)
     utility = auc(CONTROL, TARGETED, 0, "independent") - auc(CONTROL, FULL, 0, "independent")
 
     layout = _layout(te, k)
@@ -487,6 +503,7 @@ def audit_paired(
         "paired_logit_contrast": {rep: _paired_contrast(control, exposed, representations[rep], layout, record_labels)
                                   for rep in (FULL, TARGETED)},
         "view_order": view_levels,
+        "control_drop": control_drop,
     }
     rows = []
     for g in range(k):
@@ -515,6 +532,7 @@ def audit_paired(
         aurocs=pd.DataFrame(rows),
         details=details,
         findings=findings,
+        remedy=Remedy(subspace),
         rank=rank,
         epsilon=epsilon,
         delta=delta,
@@ -524,7 +542,7 @@ def audit_paired(
 
 
 def _encode_paired(split: PairedSplit, view_levels, y_levels) -> dict:
-    as_matrix(split.embeddings, name="embeddings")
+    as_embeddings(split.embeddings, name="embeddings")
     h = np.asarray(split.embeddings)  # stored dtype sets the whitening rank threshold
     y, _ = encode(split.y, y_levels)
     v, _ = encode(split.views, view_levels)
@@ -583,7 +601,8 @@ def _paired_contrast(control, exposed, values, layout, record_labels) -> float:
 
 
 def _assemble(*, mode, g_full, g_targeted, g_random, utility, utility_before, utility_after, utility_metric,
-              recover, aurocs, details, rank, epsilon, delta, confidence_level, n_bootstrap, findings) -> AuditReport:
+              recover, aurocs, details, rank, epsilon, delta, confidence_level, n_bootstrap, findings,
+              remedy=None) -> AuditReport:
     emit(findings)
     g_full, g_targeted, utility = (np.atleast_1d(np.asarray(x, dtype=np.float64)) for x in (g_full, g_targeted, utility))
     has_draws = n_bootstrap > 0
@@ -621,6 +640,7 @@ def _assemble(*, mode, g_full, g_targeted, g_random, utility, utility_before, ut
         aurocs=aurocs,
         details=details,
         findings=tuple(findings),
+        remedy=remedy,
     )
 
 

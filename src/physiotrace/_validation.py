@@ -6,11 +6,25 @@ import numpy as np
 
 
 def as_matrix(values, *, name: str) -> np.ndarray:
+    if hasattr(values, "detach"):  # torch tensor: drop the graph and move to host memory
+        values = values.detach().cpu().numpy()
     array = np.asarray(values, dtype=np.float64)
     if array.ndim != 2:
         raise ValueError(f"{name} must be a two-dimensional array, got shape {array.shape}.")
     if not np.isfinite(array).all():
         raise ValueError(f"{name} contains non-finite values.")
+    return array
+
+
+def as_embeddings(values, *, name: str) -> np.ndarray:
+    """A matrix that can hold a representation: logits or a single score column cannot."""
+
+    array = as_matrix(values, name=name)
+    if array.shape[1] < 2:
+        raise ValueError(
+            f"{name} has {array.shape[1]} column; the audit needs the representation the task head reads "
+            "(for example the penultimate layer of your model), not its logits, probabilities, or predictions."
+        )
     return array
 
 

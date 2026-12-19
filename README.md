@@ -1,12 +1,13 @@
 # physiotrace
 
-**Does your task head rely on how the data were recorded?**
+**Does a task head on your embeddings rely on how the data were recorded?**
 
-`physiotrace` audits a linear task head on a frozen encoder for reliance on
-acquisition provenance — device, site, reference, montage, scanner, batch —
-and certifies a remedy only when it is specific and safe. It works on
-embeddings, so any frozen model (EEG, ECG, imaging, omics) can be audited
-without retraining.
+`physiotrace` takes the embeddings of a frozen encoder, fits a linear task
+head on them, and tests whether that head relies on acquisition provenance:
+which of two devices, sites, references, scanners, or batches a record came
+from. It certifies a remedy only when the remedy is specific and safe. It
+works on embeddings, so any frozen model (EEG, ECG, imaging, omics) can be
+audited without retraining.
 
 Two common measurements do not answer this question. Shifted-transfer
 benchmarks can fail for unrelated reasons, and a provenance probe shows only
@@ -37,6 +38,43 @@ pip install "physiotrace[plot]"   # with matplotlib, for the tutorial figures
 Python 3.10–3.13. Tested on every push from the oldest supported dependencies
 (numpy 1.24, scipy 1.10, scikit-learn 1.3, pandas 2.0) to the latest.
 
+## What you need
+
+Per record, in the same order:
+
+| | |
+|---|---|
+| `embeddings` | The representation a task head reads, shape `(n, d)`. For a network this is the output of the layer just before the classification layer, computed with the encoder frozen. Not logits, probabilities, or raw inputs. |
+| `y` | The binary target (any two labels). |
+| `u` | The binary provenance label (any two labels, for example two devices). With more groups, audit one pair at a time. |
+| `clusters` | Who the record belongs to (patient, subject). |
+
+With PyTorch:
+
+```python
+model.eval()
+rows = []
+with torch.no_grad():
+    for x in loader:                     # unshuffled, same order as y, u, patient_id
+        rows.append(model.encoder(x))    # what your classification layer takes as input
+embeddings = torch.cat(rows)             # tensors and arrays both work
+# no separate encoder? hook the input of the last layer instead:
+# model.fc.register_forward_hook(lambda module, inputs, output: rows.append(inputs[0]))
+```
+
+Two things to know before you run it:
+
+* **The audit fits its own heads.** It does not read the head of your model.
+  It fits an *exposed* head on your records as they are and a *control* head
+  with weights that make provenance independent of the target, and compares
+  them. The verdict therefore describes what a linear head on these
+  embeddings does.
+* **Use records the encoder was not trained on.** If the encoder itself was
+  trained or fine-tuned on data with the provenance–target association, the
+  shortcut can already be built into the embeddings. The control head then
+  degrades too, `G` stays small, and the report says so with the check
+  `control_head_degrades`; read `report.aurocs` in that case.
+
 ## Quickstart
 
 ### Observational data (for example device or site)
@@ -61,6 +99,7 @@ PhysioTRACE audit (observational)
   Intervene G after rank-1 removal = -0.0000 [-0.0013, 0.0012]  (100% reduction)
   Verify    specific: yes (beats 100/100 random controls)
             safe: yes (control-head AUROC, independent regime change -0.0000 [-0.0004, 0.0003], delta = 0.01)
+  Apply     report.remedy.apply(new_embeddings)
 ```
 
 (Output of [`examples/quickstart_synthetic.py`](https://github.com/AyanaMussabayeva/physiotrace/blob/main/examples/quickstart_synthetic.py), which also shows the other two
@@ -82,6 +121,25 @@ To cross-fit over folds instead, as in the paper's PTB-XL audit:
 ```python
 report = pt.audit_observational_crossfit(embeddings, y, u, folds=folds, clusters=patient_id)
 ```
+
+### Applying a certified remedy
+
+`report.remedy` is the removal the audit evaluated, including its
+standardization. It takes raw embeddings and returns them in the same
+coordinates, so the head you already have reads them unchanged:
+
+```python
+if report.verdict is pt.Verdict.REMEDY_CERTIFIED:
+    cleaned = report.remedy.apply(new_embeddings)       # a matrix, or one vector
+    pickle.dump(report.remedy, open("remedy.pkl", "wb"))  # keep it next to the model
+```
+
+A cross-fitted audit fits one removal per fold, so its `report.remedy` is
+`None`; fit the deployed one on all records with
+`pt.observational_remedy(embeddings, y, u, rank=1)` (`y`, `u` as 0/1). The
+certificate concerns the ranking (AUROC) of linear heads on these embeddings;
+if your own head uses a fixed decision threshold, re-check it on cleaned
+validation embeddings.
 
 ### Checks
 
@@ -134,6 +192,10 @@ reproduce each of the three verdicts on purpose.
 
 ## Interpreting the result
 
+* Reliance is declared when `G` is at least `epsilon` and the lower bound of
+  its interval is above zero. The remedy is certified when `G` after removal
+  is below every random control and the lower bound of the utility change is
+  at least `-delta`.
 * A certified remedy supports the evaluated association and the linear
   intervention, not safety under every deployment shift.
 * LPI and accessibility never yield a verdict on their own: a head can ignore

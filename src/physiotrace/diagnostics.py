@@ -38,6 +38,7 @@ class Gates:
     weak_odds_ratio: float = 1.25
     min_bootstrap: int = 1_000
     min_records_per_class: int = 30
+    max_control_drop: float = 0.05
 
     @classmethod
     def paper(cls) -> "Gates":
@@ -163,6 +164,21 @@ def check_clusters_given(clusters_given: bool) -> list[Finding]:
         "no_clusters", "note",
         "no clusters given: every record is resampled independently. If records share a patient or subject, "
         "pass their identities as clusters, otherwise intervals are too narrow",
+    )]
+
+
+def check_control_drop(control_drop: float, G: float, *, epsilon: float, gates: Gates) -> list[Finding]:
+    """G is an excess over the control head, so a control head that degrades needs saying."""
+
+    if control_drop < gates.max_control_drop:
+        return []
+    return [Finding(
+        "control_head_degrades", "warning" if G < epsilon else "note",
+        f"the control head itself loses {control_drop:.3f} AUROC from aligned to reversed, and G counts only what the "
+        "exposed head loses beyond that. This can be ordinary change in case mix, or a shortcut already built into "
+        "the embeddings (an encoder trained or fine-tuned on data with this association). In the second case a small "
+        "G does not show that your model ignores provenance",
+        None, float(control_drop), gates.max_control_drop,
     )]
 
 

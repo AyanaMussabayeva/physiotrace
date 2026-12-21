@@ -1,0 +1,17 @@
+analysis,head,quantity,value
+common_calendar_1990_1999,metadata_age_sex,G,0.003282814757
+common_calendar_1990_1999,metadata_age_sex,G_ci_low,0.001757477034
+common_calendar_1990_1999,metadata_age_sex,G_ci_high,0.004824764157
+common_calendar_1990_1999,metadata_age_sex_year,G,0.009625396238
+common_calendar_1990_1999,metadata_age_sex_year,G_ci_low,0.007274673024
+common_calendar_1990_1999,metadata_age_sex_year,G_ci_high,0.01186758247
+primary_real_device_pair,metadata_age_sex,G,0.005595578439
+primary_real_device_pair,metadata_age_sex,G_ci_low,0.003578195132
+primary_real_device_pair,metadata_age_sex,G_ci_high,0.007427875541
+primary_real_device_pair,metadata_age_sex_year,G,0.06141664106
+primary_real_device_pair,metadata_age_sex_year,G_ci_low,0.0555253436
+primary_real_device_pair,metadata_age_sex_year,G_ci_high,0.06745296299
+joint_calendar_1990_1999_human,support,min_cell,6
+joint_calendar_1990_1999_human,support,min_record_ESS,181.243742
+joint_calendar_1990_1999_human,support,min_patient_ESS,156.1988736
+joint_calendar_1990_1999_human,support,max_mean_one_weight,8.77924651

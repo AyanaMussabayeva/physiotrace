@@ -47,6 +47,15 @@ class Gates:
 
 @dataclass(frozen=True)
 class Finding:
+    """One validity check in ``report.findings``.
+
+    ``code`` names the check (for example ``small_cell``), ``severity`` is
+    ``"warning"`` (also raised as :class:`PhysioTraceWarning`) or ``"note"``,
+    ``where`` the split or fold, and ``value``/``threshold`` the measured
+    quantity and the limit from :class:`Gates`. Checks never change the
+    verdict.
+    """
+
     code: str
     severity: str  # "warning" or "note"
     message: str
@@ -89,7 +98,7 @@ def check_cells(y, u, *, where: str, role: str, gates: Gates, n_groups: int = 2)
         return [Finding(
             "small_cell", "warning",
             f"only {smallest} {role} records with (y={y_cell}, u={u_cell}); regime weights and "
-            f"{'heads' if role == 'training' else 'AUROCs'} rest on few records",
+            f"{'heads' if role == 'training' else 'AUROCs'} rest on few records; more records, or cross-fitting an observational audit, make them stable",
             where, smallest, gates.min_cell_records,
         )]
     return []
@@ -104,7 +113,7 @@ def check_reversed_weights(y, u, clusters, table, *, where: str, gates: Gates) -
     if ess < gates.min_reversed_ess:
         findings.append(Finding(
             "low_ess", "warning",
-            f"reversed regime keeps an effective sample of {ess:.0f} records; intervals may be unreliable",
+            f"reversed regime keeps an effective sample of {ess:.0f} records; intervals may be unreliable; more records, or cross-fitting an observational audit, make them stable",
             where, ess, gates.min_reversed_ess,
         ))
     cluster_mass = pd.Series(weights).groupby(np.asarray(clusters)).sum().to_numpy()
@@ -112,13 +121,14 @@ def check_reversed_weights(y, u, clusters, table, *, where: str, gates: Gates) -
     if cluster_ess < gates.min_reversed_cluster_ess:
         findings.append(Finding(
             "low_cluster_ess", "warning",
-            f"reversed regime keeps an effective {cluster_ess:.0f} independent clusters; intervals may be unreliable",
+            f"reversed regime keeps an effective {cluster_ess:.0f} independent clusters; intervals may be unreliable; more records, or cross-fitting an observational audit, make them stable",
             where, cluster_ess, gates.min_reversed_cluster_ess,
         ))
     if weights.max() > gates.max_weight:
         findings.append(Finding(
             "large_weight", "warning",
-            f"one record carries weight {weights.max():.1f} (mean 1) in the reversed regime",
+            f"one record carries weight {weights.max():.1f} (mean 1) in the reversed regime; a rare (y, u) "
+            "combination drives the stressed AUROC",
             where, float(weights.max()), gates.max_weight,
         ))
     return findings
@@ -130,8 +140,8 @@ def check_association(aligned_odds_ratio: float, *, where: str, gates: Gates) ->
         return [Finding(
             "weak_association", "note",
             f"the stressed association is weak (odds ratio {aligned_odds_ratio:.2f}); a 'no reliance' verdict mostly "
-            "reflects that there is little association to exploit. Pass odds_ratio_magnitude to stress at a strength "
-            "seen elsewhere",
+            "reflects that there is little association to exploit. Pass odds_ratio_magnitude= to audit_observational "
+            "or audit_observational_crossfit to stress at a strength seen elsewhere",
             where, aligned_odds_ratio, gates.weak_odds_ratio,
         )]
     return []
@@ -176,8 +186,9 @@ def check_control_drop(control_drop: float, G: float, *, epsilon: float, gates: 
         "control_head_degrades", "warning" if G < epsilon else "note",
         f"the control head itself loses {control_drop:.3f} AUROC from aligned to reversed, and G counts only what the "
         "exposed head loses beyond that. This can be ordinary change in case mix, or a shortcut already built into "
-        "the embeddings (an encoder trained or fine-tuned on data with this association). In the second case a small "
-        "G does not show that your model ignores provenance",
+        "the embeddings (an encoder trained or fine-tuned on data with this association). In the second case "
+        + ("a small G does not show that your model ignores provenance" if G < epsilon else "G understates the reliance")
+        + "; compare the heads in report.aurocs",
         None, float(control_drop), gates.max_control_drop,
     )]
 
@@ -196,7 +207,8 @@ def check_grid_edge(value: float, grid, *, name: str) -> list[Finding]:
     grid = sorted(float(g) for g in grid)
     if len(grid) > 1 and value in (grid[0], grid[-1]):
         return [Finding(
-            "grid_edge", "note", f"selected {name}={value:g} lies on the edge of the grid {grid}; consider widening it",
+            "grid_edge", "note",
+            f"selected {name}={value:g} lies on the edge of the grid {grid}; consider widening it with c_grid=",
         )]
     return []
 

@@ -24,13 +24,13 @@ import numpy as np
 from scipy.optimize import minimize_scalar
 from scipy.special import logsumexp
 from sklearn.exceptions import ConvergenceWarning
-from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, balanced_accuracy_score
 from sklearn.pipeline import Pipeline, make_pipeline
 from sklearn.preprocessing import StandardScaler
 
 from ._validation import as_matrix, encode, same_length
 from .bootstrap import percentile_interval
+from .heads import logistic_regression
 
 C_GRID = (0.001, 0.01, 0.1, 1.0, 10.0)
 
@@ -83,7 +83,7 @@ def fit_calibrated_probe(
     for c_value in (float(c) for c in c_grid):
         pipeline = make_pipeline(
             StandardScaler(),
-            LogisticRegression(C=c_value, class_weight=None, max_iter=5_000, random_state=seed, solver="lbfgs"),
+            logistic_regression(c_value, class_weight=None, max_iter=5_000, random_state=seed, solver="lbfgs"),
         )
         with warnings.catch_warnings():
             warnings.simplefilter("error" if strict_convergence else "ignore", ConvergenceWarning)
@@ -103,6 +103,18 @@ def fit_calibrated_probe(
 
 @dataclass(frozen=True)
 class LPIResult:
+    """Calibrated Linear Provenance Information of a test set (:func:`lpi`).
+
+    Each test unit gains ``log2 q(u | h) - log2 p(u)`` bits, where ``q`` is the
+    calibrated provenance probe and ``p`` the provenance frequencies of the
+    training units; ``bits`` is the mean gain (``per_unit_gain_bits`` holds
+    each unit's). 0 means the probe predicts provenance no better than those
+    frequencies, negative means worse, and ``baseline_bits`` (the prior's log
+    loss) is the most it can be. ``ci_low``/``ci_high`` come from the cluster
+    bootstrap (``bootstrap_bits``); ``accuracy`` and ``balanced_accuracy``
+    describe the same probe, which is kept in ``probe``.
+    """
+
     bits: float
     ci_low: float
     ci_high: float
@@ -116,6 +128,10 @@ class LPIResult:
     per_unit_gain_bits: np.ndarray
     bootstrap_bits: np.ndarray
     probe: CalibratedProbe | None = None
+
+    def __repr__(self) -> str:
+        return (f"LPIResult(bits={self.bits:.4f}, ci=[{self.ci_low:.4f}, {self.ci_high:.4f}], "
+                f"n_units={self.n_units}, n_clusters={self.n_clusters})")
 
     @property
     def baseline_bits(self) -> float:
@@ -142,9 +158,15 @@ def lpi(
 ) -> LPIResult:
     """Fit a calibrated probe and report test-set LPI with a cluster bootstrap interval.
 
-    ``test_clusters`` identifies the independent unit (subject, patient,
-    record); all units of a cluster are resampled together. Without it, each
-    test unit is its own cluster.
+    LPI (Recover) measures how decodable provenance is: how many bits per test
+    unit a calibrated linear probe on the embeddings gains over guessing the
+    provenance from its training frequencies (see :class:`LPIResult`). The
+    groups may hold any labels and more than two levels. The probe is fitted
+    on train, its ``C`` (from ``c_grid``) and temperature are chosen on val,
+    and it scores test. ``test_clusters`` identifies the independent unit
+    (subject, patient, record); all units of a cluster are resampled together.
+    Without it, each test unit is its own cluster. LPI never gives a verdict
+    on its own: a head can ignore what a probe decodes.
     """
 
     probe = fit_calibrated_probe(

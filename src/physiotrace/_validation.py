@@ -5,21 +5,21 @@ from __future__ import annotations
 import numpy as np
 
 
-def as_matrix(values, *, name: str) -> np.ndarray:
+def as_matrix(values, *, name: str, allow_nan: bool = False) -> np.ndarray:
     if hasattr(values, "detach"):  # torch tensor: drop the graph and move to host memory
         values = values.detach().cpu().numpy()
     array = np.asarray(values, dtype=np.float64)
     if array.ndim != 2:
         raise ValueError(f"{name} must be a two-dimensional array, got shape {array.shape}.")
-    if not np.isfinite(array).all():
+    if np.isinf(array).any() or (not allow_nan and np.isnan(array).any()):
         raise ValueError(f"{name} contains non-finite values.")
     return array
 
 
-def as_embeddings(values, *, name: str) -> np.ndarray:
+def as_embeddings(values, *, name: str, allow_nan: bool = False) -> np.ndarray:
     """A matrix that can hold a representation: logits or a single score column cannot."""
 
-    array = as_matrix(values, name=name)
+    array = as_matrix(values, name=name, allow_nan=allow_nan)
     if array.shape[1] < 2:
         raise ValueError(
             f"{name} has {array.shape[1]} column; the audit needs the representation the task head reads "
@@ -36,7 +36,10 @@ def as_codes(values, *, name: str, n_levels: int | None = None) -> np.ndarray:
         raise ValueError(f"{name} must be one-dimensional.")
     if not np.issubdtype(array.dtype, np.integer):
         if not np.issubdtype(array.dtype, np.number) or not np.all(np.equal(array, np.floor(array))):
-            raise ValueError(f"{name} must contain integer codes.")
+            raise ValueError(
+                f"{name} must contain integer codes 0, 1, ... here; encode labels first, for example "
+                f"{name} = (labels == 'abnormal').astype(int). The audit functions accept any labels."
+            )
     codes = array.astype(np.int64)
     if np.any(codes < 0):
         raise ValueError(f"{name} must contain non-negative codes.")

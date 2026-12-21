@@ -1,0 +1,25 @@
+head,quantity,value
+physiology_12SL,G,0.005098387458
+physiology_12SL,G_ci_low,0.003213564261
+physiology_12SL,G_ci_high,0.006868325832
+physiology_12SL_plus_age_sex,G,0.01873146587
+physiology_12SL_plus_age_sex,G_ci_low,0.01554583126
+physiology_12SL_plus_age_sex,G_ci_high,0.02192127972
+ECGFounder,G,0.02330674455
+ECGFounder,G_ci_low,0.02085449106
+ECGFounder,G_ci_high,0.02605629661
+CLEF-Small,G,0.05989965124
+CLEF-Small,G_ci_low,0.05490219412
+CLEF-Small,G_ci_high,0.06500142224
+physiology_12SL - ECGFounder,difference,-0.01820835709
+physiology_12SL - ECGFounder,ci_low,-0.0212444936
+physiology_12SL - ECGFounder,ci_high,-0.01523427826
+physiology_12SL - CLEF-Small,difference,-0.05480126378
+physiology_12SL - CLEF-Small,ci_low,-0.06028980962
+physiology_12SL - CLEF-Small,ci_high,-0.04960983254
+physiology_12SL_plus_age_sex - ECGFounder,difference,-0.004575278683
+physiology_12SL_plus_age_sex - ECGFounder,ci_low,-0.008402695423
+physiology_12SL_plus_age_sex - ECGFounder,ci_high,-0.0009862722088
+physiology_12SL_plus_age_sex - CLEF-Small,difference,-0.04116818537
+physiology_12SL_plus_age_sex - CLEF-Small,ci_low,-0.04687125922
+physiology_12SL_plus_age_sex - CLEF-Small,ci_high,-0.03581308343

@@ -12,6 +12,14 @@ from sklearn.preprocessing import StandardScaler
 
 from ._validation import as_codes, as_matrix, same_length
 
+_ALPHA = "alpha" in LogisticRegression().get_params()  # scikit-learn 1.10 renamed C to alpha = 1 / C
+
+
+def logistic_regression(C: float, **options) -> LogisticRegression:
+    """``LogisticRegression`` with inverse regularization ``C`` on every supported scikit-learn."""
+
+    return LogisticRegression(**({"alpha": 1.0 / C} if _ALPHA else {"C": C}), **options)
+
 
 @dataclass(frozen=True)
 class LinearHead:
@@ -54,7 +62,7 @@ def fit_linear_head(
     if standardize:
         scaler = StandardScaler().fit(h, sample_weight=sample_weight)
         h = scaler.transform(h)
-    classifier = LogisticRegression(C=C, solver="lbfgs", max_iter=max_iter, tol=tol, random_state=random_state)
+    classifier = logistic_regression(C, solver="lbfgs", max_iter=max_iter, tol=tol, random_state=random_state)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always", ConvergenceWarning)
         classifier.fit(h, y, sample_weight=sample_weight)

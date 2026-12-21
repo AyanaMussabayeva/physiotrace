@@ -1,0 +1,91 @@
+model,quantity,value
+CBraMod,G,0.03509454919
+CBraMod,G_ci_low,0.03151104919
+CBraMod,G_ci_high,0.03881565527
+CBraMod,G_after,0.007043863688
+CBraMod,G_after_ci_low,0.006012311299
+CBraMod,G_after_ci_high,0.008115216266
+CBraMod,utility_change,-0.007587629649
+CBraMod,utility_change_ci_low,-0.01081697112
+CBraMod,utility_change_ci_high,-0.004302764369
+CBraMod,utility_before,0.941805345
+CBraMod,utility_after,0.9342177153
+CBraMod,random_controls_beaten,100
+CBraMod,lpi_bits,0.4092014333
+CBraMod,lpi_ci_low,0.3903692631
+CBraMod,lpi_ci_high,0.4283299722
+CBraMod,probe_accuracy,0.6184848485
+CBraMod,selected_C,0.1
+CBraMod,gate_validation_auroc,0.9599089413
+CBraMod,certified (unit),1
+CBraMod,cluster G_ci_low,0.02538748029
+CBraMod,cluster G_ci_high,0.04582048274
+CBraMod,cluster G_after_ci_low,0.004537485372
+CBraMod,cluster G_after_ci_high,0.009982272261
+CBraMod,cluster utility_ci_low,-0.01300281819
+CBraMod,cluster utility_ci_high,-0.002766711447
+CBraMod,cluster lpi_ci_low,0.2710689699
+CBraMod,cluster lpi_ci_high,0.5384634923
+CBraMod,certified (recording),1
+BIOT,G,0.01330645329
+BIOT,G_ci_low,0.01176275715
+BIOT,G_ci_high,0.01486973461
+BIOT,G_after,0.005249239396
+BIOT,G_after_ci_low,0.004442694876
+BIOT,G_after_ci_high,0.00610454523
+BIOT,utility_change,-0.006943288479
+BIOT,utility_change_ci_low,-0.009144520876
+BIOT,utility_change_ci_high,-0.005005691097
+BIOT,utility_before,0.954190792
+BIOT,utility_after,0.9472475035
+BIOT,random_controls_beaten,100
+BIOT,lpi_bits,0.2466500143
+BIOT,lpi_ci_low,0.2329107019
+BIOT,lpi_ci_high,0.2604838586
+BIOT,probe_accuracy,0.5560606061
+BIOT,selected_C,0.1
+BIOT,gate_validation_auroc,0.968067305
+BIOT,certified (unit),1
+BIOT,cluster G_ci_low,0.008784794851
+BIOT,cluster G_ci_high,0.01822876016
+BIOT,cluster G_after_ci_low,0.003050942682
+BIOT,cluster G_after_ci_high,0.007856029794
+BIOT,cluster utility_ci_low,-0.01112685668
+BIOT,cluster utility_ci_high,-0.003616353989
+BIOT,cluster lpi_ci_low,0.171363187
+BIOT,cluster lpi_ci_high,0.3253988005
+BIOT,certified (recording),1
+LaBraM,G,0.01514440024
+LaBraM,G_ci_low,0.01315624032
+LaBraM,G_ci_high,0.01722799996
+LaBraM,G_after,0.004035405273
+LaBraM,G_after_ci_low,0.002845688538
+LaBraM,G_after_ci_high,0.005238178789
+LaBraM,utility_change,-0.01791908295
+LaBraM,utility_change_ci_low,-0.02266787487
+LaBraM,utility_change_ci_high,-0.0134113441
+LaBraM,utility_before,0.9254668724
+LaBraM,utility_after,0.9075477895
+LaBraM,random_controls_beaten,100
+LaBraM,lpi_bits,0.1522022319
+LaBraM,lpi_ci_low,0.1401197448
+LaBraM,lpi_ci_high,0.164030146
+LaBraM,probe_accuracy,0.5154545455
+LaBraM,selected_C,0.01
+LaBraM,gate_validation_auroc,0.9474421009
+LaBraM,certified (unit),0
+LaBraM,cluster G_ci_low,0.009999035327
+LaBraM,cluster G_ci_high,0.02098997456
+LaBraM,cluster G_after_ci_low,0.001923671119
+LaBraM,cluster G_after_ci_high,0.006483909834
+LaBraM,cluster utility_ci_low,-0.02793021878
+LaBraM,cluster utility_ci_high,-0.009594167073
+LaBraM,cluster lpi_ci_low,0.09524822377
+LaBraM,cluster lpi_ci_high,0.2093632288
+LaBraM,certified (recording),0
+CBraMod,library_utility_change,-0.009176071432
+CBraMod,library_utility_ci_low,-0.01253491014
+BIOT,library_utility_change,-0.004679179915
+BIOT,library_utility_ci_low,-0.006505704677
+LaBraM,library_utility_change,-0.01826833019
+LaBraM,library_utility_ci_low,-0.02309183286

@@ -19,6 +19,16 @@ import numpy as np
 
 
 class Verdict(str, Enum):
+    """Outcome of an audit (``report.verdict``).
+
+    ``NO_RELIANCE``: ``G`` is below ``epsilon`` or its lower confidence bound
+    is not above zero. ``REMEDY_CERTIFIED``: reliance, and the removal beats
+    every random control and keeps the lower bound of the utility change at
+    or above ``-delta``. ``REMEDY_NOT_CERTIFIED``: reliance, but the removal
+    fails one of the two tests. ``str(verdict)`` reads as plain words and
+    ``verdict.value`` is the stable code used in ``report.to_dict()``.
+    """
+
     NO_RELIANCE = "no_reliance"
     REMEDY_CERTIFIED = "reliance_remedy_certified"
     REMEDY_NOT_CERTIFIED = "reliance_remedy_not_certified"

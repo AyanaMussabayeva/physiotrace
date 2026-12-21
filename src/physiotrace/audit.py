@@ -19,8 +19,9 @@ Both return an :class:`~physiotrace.report.AuditReport` with the verdict.
 
 from __future__ import annotations
 
+import inspect
 from dataclasses import dataclass
-from typing import Mapping, Sequence
+from typing import Callable, Mapping, Sequence
 
 import numpy as np
 import pandas as pd
@@ -42,12 +43,12 @@ from .diagnostics import (
     emit,
 )
 from .heads import fit_linear_head
-from .intervene import Remedy, class_means, conditional_direction, paired_subspace, random_subspaces
+from .intervene import Remedy, Subspace, class_means, conditional_direction, paired_subspace, random_subspaces
 from .metrics import weighted_auroc
 from .recover import lpi as _lpi
 from .report import AuditReport
 from .stress import flip_rate
-from .verify import decide
+from .verify import Verdict, decide
 from .weights import (
     CORE_REGIMES,
     REGIMES,
@@ -89,6 +90,41 @@ class Split:
     u: np.ndarray
     clusters: np.ndarray | None = None
 
+    def __repr__(self) -> str:
+        clusters = "" if self.clusters is None else f", {len(np.unique(np.asarray(self.clusters)))} clusters"
+        return f"Split({len(self.y)} records, embeddings {tuple(np.shape(self.embeddings))}{clusters})"
+
+
+def _split_matrix(split, name: str, kind: type, *, allow_nan: bool = False) -> np.ndarray:
+    """Check one split on its own, so that a mistake is reported with the split's name."""
+
+    if not isinstance(split, kind):
+        build = "pt.Split(embeddings, y, u, clusters=...)" if kind is Split else "pt.PairedSplit(embeddings, y, views, records)"
+        raise TypeError(f"{name} must be a {kind.__name__}, got {type(split).__name__}; build it with {build}.")
+    h = as_embeddings(split.embeddings, name=f"{name}.embeddings", allow_nan=allow_nan)
+    columns = ("y", "u", "clusters") if kind is Split else ("y", "views", "records", "clusters")
+    same_length(**{f"{name}.embeddings": h},
+                **{f"{name}.{c}": np.asarray(getattr(split, c)) for c in columns if getattr(split, c) is not None})
+    return h
+
+
+def _same_columns(train: np.ndarray, test: np.ndarray) -> None:
+    if train.shape[1] != test.shape[1]:
+        raise ValueError(
+            f"train.embeddings has {train.shape[1]} columns but test.embeddings has {test.shape[1]}; "
+            "both splits must come from the same encoder layer."
+        )
+
+
+def _labels_seen_in_train(train, test, name: str) -> None:
+    known = set(np.unique(np.asarray(train)).tolist())
+    unseen = sorted(set(np.unique(np.asarray(test)).tolist()) - known, key=str)
+    if unseen:
+        raise ValueError(
+            f"test.{name} has {unseen[:3]!r}, which never occurs in train.{name} {sorted(known, key=str)[:4]!r}; "
+            "check the spelling and coding of the labels."
+        )
+
 
 def audit_observational(train: Split, test: Split, **options) -> AuditReport:
     """Audit reliance on a naturally associated binary provenance factor, on one train/test split.
@@ -97,18 +133,34 @@ def audit_observational(train: Split, test: Split, **options) -> AuditReport:
     the head of your model. Heads, standardization, and the provenance
     localization are fitted on ``train``; the stress, intervention, and
     verification are evaluated on ``test``. Neither split should contain
-    records the encoder was trained on. Keyword options are those of
-    :func:`audit_observational_crossfit` (``epsilon``, ``delta``, ``C``,
-    ``rank``, ``n_random``, ``n_bootstrap``, ``gates``, ...), except the fold
-    arguments. ``report.remedy`` holds the fitted removal.
+    records the encoder was trained on, and no cluster (patient) may occur in
+    both. The main options are ``epsilon`` (smallest ``G`` that counts as
+    reliance, default 0.01), ``delta`` (tolerated utility loss, default
+    0.01), ``rank`` (1), ``n_random`` (100 random controls), ``C`` (1.0),
+    ``n_bootstrap`` (2,000) and ``gates``; all keyword options of
+    :func:`audit_observational_crossfit` except the fold arguments are
+    accepted. Returns an :class:`~physiotrace.report.AuditReport`;
+    ``print(report)`` explains the verdict and ``report.remedy`` holds the
+    certified removal.
     """
 
     for name in ("folds", "test_folds", "design"):
         if name in options:
             raise TypeError(f"audit_observational() got {name!r}; use audit_observational_crossfit for cross-fitting.")
-    n_train, n_test = len(train.y), len(test.y)
-    clusters_given = train.clusters is not None and test.clusters is not None
-    if clusters_given:
+    unknown = sorted(set(options) - set(inspect.signature(audit_observational_crossfit).parameters))
+    if unknown:
+        raise TypeError(f"audit_observational() got unexpected keyword argument(s) {unknown}; "
+                        "see help(pt.audit_observational_crossfit) for the options.")
+    allow_nan = bool(options.get("impute_missing", False))
+    h_train = _split_matrix(train, "train", Split, allow_nan=allow_nan)
+    h_test = _split_matrix(test, "test", Split, allow_nan=allow_nan)
+    _same_columns(h_train, h_test)
+    _labels_seen_in_train(train.y, test.y, "y")
+    _labels_seen_in_train(train.u, test.u, "u")
+    if (train.clusters is None) != (test.clusters is None):
+        raise ValueError("Pass clusters for both train and test, or for neither.")
+    clusters = None
+    if train.clusters is not None:
         shared = np.intersect1d(np.asarray(train.clusters), np.asarray(test.clusters))
         if shared.size:
             raise ValueError(
@@ -116,17 +168,13 @@ def audit_observational(train: Split, test: Split, **options) -> AuditReport:
                 "keep every patient or subject on one side of the split."
             )
         clusters = np.concatenate([np.asarray(train.clusters), np.asarray(test.clusters)])
-    else:
-        clusters = np.arange(n_train + n_test)
     return audit_observational_crossfit(
-        np.concatenate([as_embeddings(train.embeddings, name="train.embeddings"), as_embeddings(test.embeddings, name="test.embeddings")]),
+        np.concatenate([h_train, h_test]),
         np.concatenate([np.asarray(train.y), np.asarray(test.y)]),
         np.concatenate([np.asarray(train.u), np.asarray(test.u)]),
-        folds=np.r_[np.zeros(n_train, dtype=np.int64), np.ones(n_test, dtype=np.int64)],
+        folds=np.repeat(["train", "test"], [len(h_train), len(h_test)]),
         clusters=clusters,
-        test_folds=[1],
-        _clusters_given=clusters_given,
-        _where={1: ("test", "training")},
+        test_folds=["test"],
         **options,
     )
 
@@ -147,18 +195,18 @@ def audit_observational_crossfit(
     n_random: int = 100,
     regimes: Mapping[str, float] | None = None,
     odds_ratio_magnitude: float | Mapping | None = None,
+    impute_missing: bool = False,
+    localize: Callable[..., Subspace] | None = None,
     n_bootstrap: int = 2_000,
     confidence_level: float = 0.95,
     seed: int = 2026,
     y_levels: Sequence | None = None,
     u_levels: Sequence | None = None,
     gates: Gates | None = None,
-    _clusters_given: bool | None = None,
-    _where: Mapping | None = None,
 ) -> AuditReport:
     """Audit reliance on a naturally associated binary provenance factor with cross-fitting.
 
-    This is the design of the paper's PTB-XL device audit (Section 4.3).
+    This is the design of the paper's PTB-XL device audit.
 
     Parameters
     ----------
@@ -195,12 +243,32 @@ def audit_observational_crossfit(
         Association strength to stress with instead of the one observed in
         the training records, either one value or one per fold. Use it to
         stress a weakly associated factor at the strength seen elsewhere.
+    impute_missing : bool
+        Accept missing values (NaN) in ``embeddings``, for example tabular
+        features, and fill them with the median of each fold's training
+        records, so the held-out fold never informs the imputation. A returned
+        ``remedy`` expects inputs without missing values.
+    localize : callable, optional
+        Another removal to verify in place of the target-conditional
+        localization (for example LEACE), under the same heads, stress,
+        bootstrap draws and Recover number. Called in every fold as
+        ``localize(z_train, y_train, u_train, rank=rank, C=C)`` with the
+        standardized training embeddings and 0/1 codes; it must return a
+        :class:`~physiotrace.intervene.Subspace` of rank ``rank``. The random
+        controls are drawn in its whitening.
     gates : Gates, optional
         Thresholds of the validity checks reported in ``report.findings``.
+
+    Returns
+    -------
+    AuditReport
+        ``print(report)`` explains the verdict. ``report.remedy`` is
+        ``None`` when several folds are evaluated (one removal per fold); fit
+        the deployed one with :func:`physiotrace.observational_remedy`.
     """
 
     gates = Gates() if gates is None else gates
-    h = as_embeddings(embeddings, name="embeddings")
+    h = as_embeddings(embeddings, name="embeddings", allow_nan=impute_missing)
     y_codes, y_found = encode(y, y_levels)
     u_codes, u_found = encode(u, u_levels)
     folds = np.asarray(folds)
@@ -216,7 +284,7 @@ def audit_observational_crossfit(
             "Audit one pair of groups at a time (for example two devices), or use audit_paired when every "
             "record is observed under all groups."
         )
-    clusters_given = (clusters is not None) if _clusters_given is None else _clusters_given
+    clusters_given = clusters is not None
     clusters = np.arange(n) if clusters is None else np.asarray(clusters)
     design = np.ones(n, dtype=bool) if design is None else np.asarray(design, dtype=bool)
     same_length(embeddings=h, clusters=clusters, design=design)
@@ -232,8 +300,8 @@ def audit_observational_crossfit(
     fold_levels = tuple(np.unique(folds).tolist()) if test_folds is None else tuple(test_folds)
 
     def where(fold, role="test"):
-        if _where and fold in _where:
-            return _where[fold][0] if role == "test" else _where[fold][1]
+        if isinstance(fold, str) and fold == "test":  # the single split of audit_observational
+            return "test" if role == "test" else "training"
         return f"fold {fold}" if role == "test" else f"fold {fold} training"
 
     findings = check_clusters_given(clusters_given) + check_bootstrap(n_bootstrap, gates)
@@ -260,8 +328,9 @@ def audit_observational_crossfit(
                     "every (y, u) combination must be observed to define the regimes."
                 )
             findings += check_cells(codes_y, codes_u, where=where(fold, role), role=role, gates=gates)
-        scaler = StandardScaler().fit(h[train])
-        z_train, z_test = scaler.transform(h[train]), scaler.transform(h[test])
+        h_train, h_test = _fill_missing(h[train], h[test], where(fold, "training")) if impute_missing else (h[train], h[test])
+        scaler = StandardScaler().fit(h_train)
+        z_train, z_test = scaler.transform(h_train), scaler.transform(h_test)
         heads = {
             EXPOSED: fit_linear_head(z_train, y_train, C=C, tol=1e-7),
             CONTROL: fit_linear_head(z_train, y_train, independence_weights(y_train, u_train), C=C, tol=1e-7),
@@ -279,10 +348,14 @@ def audit_observational_crossfit(
         )
 
         subspace, probe = conditional_direction(z_train, y_train, u_train, rank=rank, C=C)
-        remedies.append(Remedy(subspace, scaler))
         residual_test = z_test - class_means(z_train, y_train)[y_test]
         device_score = probe.predict_proba(subspace.whitening.transform(residual_test))[:, 1]
         accessibility.append(_conditional_auroc(u_test, y_test, device_score))
+        if localize is not None:
+            subspace = localize(z_train, y_train, u_train, rank=rank, C=C)
+            if not isinstance(subspace, Subspace) or subspace.rank != rank:
+                raise ValueError(f"localize must return a Subspace of rank {rank}; got {subspace!r:.80}.")
+        remedies.append(Remedy(subspace, scaler))
 
         z_targeted = subspace.remove(z_test)
         controls = random_subspaces(subspace.whitening, rank, n_random, seed=seed + 10_000 * (index + 1) + h.shape[1])
@@ -357,7 +430,7 @@ def audit_observational_crossfit(
         recover={"conditional_accessibility_auroc": float(np.mean(accessibility))},
         aurocs=aurocs,
         details={"folds": pd.DataFrame(fold_rows), "levels": {"y": y_found, "u": u_found}, "control_drop": control_drop},
-        remedy=remedies[0] if len(remedies) == 1 else None,  # one removal per fold: nothing single to deploy
+        removal=remedies[0] if len(remedies) == 1 else None,  # one removal per fold: nothing single to deploy
         rank=rank,
         epsilon=epsilon,
         delta=delta,
@@ -365,6 +438,15 @@ def audit_observational_crossfit(
         n_bootstrap=n_bootstrap,
         findings=findings,
     )
+
+
+def _fill_missing(train: np.ndarray, test: np.ndarray, where: str) -> tuple[np.ndarray, np.ndarray]:
+    """Replace NaN in both blocks with the per-column median of the training block."""
+    if np.isnan(train).all(axis=0).any():
+        column = int(np.flatnonzero(np.isnan(train).all(axis=0))[0])
+        raise ValueError(f"[{where}] column {column} has no observed value, so it cannot be imputed.")
+    medians = np.nanmedian(train, axis=0)
+    return np.where(np.isnan(train), medians, train), np.where(np.isnan(test), medians, test)
 
 
 def _plain(value):
@@ -393,12 +475,29 @@ def _conditional_auroc(u, y, score) -> float:
 
 @dataclass(frozen=True)
 class PairedSplit:
-    """Rows of one split: one embedding per (record, view)."""
+    """Records of one split for a paired audit: one row per (record, view).
+
+    Every record (an EEG recording, an ECG) is observed under every
+    provenance view (for example three EEG references), and each observation
+    is one row: ``embeddings`` ``(n_rows, d)`` as for :class:`Split`, ``y``
+    the record's binary target repeated on each of its rows (any two
+    values), ``views`` the view of the row (any labels, the same set for
+    every record), and ``records`` the record identity that ties the rows of
+    one record together. Records must not be shared between splits.
+    ``clusters`` (optional, test split only) groups records that are not
+    independent, such as epochs of one recording or trials of one subject; the
+    bootstrap then resamples whole clusters instead of records.
+    """
 
     embeddings: np.ndarray
     y: np.ndarray
     views: np.ndarray
     records: np.ndarray
+    clusters: np.ndarray | None = None
+
+    def __repr__(self) -> str:
+        return (f"PairedSplit({len(np.unique(np.asarray(self.records)))} records x "
+                f"{len(np.unique(np.asarray(self.views)))} views, embeddings {tuple(np.shape(self.embeddings))})")
 
 
 def audit_paired(
@@ -407,15 +506,17 @@ def audit_paired(
     *,
     val: PairedSplit | None = None,
     p_shortcut: float = 0.6,
+    stress_p_shortcut: float | None = None,
     C: float | None = None,
     c_grid: Sequence[float] = (0.01, 0.1, 1.0, 10.0),
     rank: int | None = None,
-    n_random: int = 10,
+    n_random: int = 100,
     epsilon: float = 0.01,
     delta: float = 0.02,
     n_bootstrap: int = 2_000,
     confidence_level: float = 0.95,
     seed: int = 0,
+    control_seed: int | None = None,
     view_order: Sequence | None = None,
     y_levels: Sequence | None = None,
     compute_lpi: bool = True,
@@ -424,6 +525,54 @@ def audit_paired(
 ) -> AuditReport:
     """Audit reliance on a provenance factor observed as paired views of each record.
 
+    This is the design of the paper's EEG reference audit. Because every
+    record is seen under every view, the association between view and target
+    is induced by design (a coupling at fixed marginals) instead of observed,
+    and provenance is localized from within-record view contrasts without
+    task labels.
+
+    Parameters
+    ----------
+    train, test : PairedSplit
+        Records to fit heads, localization and controls on, and to evaluate.
+    val : PairedSplit, optional
+        Records to select ``C`` on; required unless ``C`` is given.
+    p_shortcut : float
+        Strength of the designed association the exposed heads are trained
+        under: ``P(view = g | y = 1)`` for shortcut view ``g`` (0.6 in the
+        paper; ``1 / K`` would be no association).
+    stress_p_shortcut : float, optional
+        Association used for the stress regimes, if not ``p_shortcut``.
+    C, c_grid : float, sequence
+        Inverse regularization of the heads, fixed or selected on ``val`` from
+        ``c_grid``.
+    rank : int, optional
+        Rank of the removed view subspace; defaults to ``K - 1`` for ``K``
+        views.
+    n_random : int
+        Number of rank-matched random controls the removal must beat.
+    epsilon, delta : float
+        Smallest ``G`` that counts as reliance, and tolerated loss of the
+        utility metric (control-head AUROC under the independent coupling).
+    n_bootstrap, confidence_level, seed : int, float, int
+        Record (or cluster) bootstrap of the test split.
+    view_order, y_levels : sequence, optional
+        Order of the views and of the two target labels (default: sorted).
+    compute_lpi : bool
+        Also report calibrated LPI of the views (Recover); needs ``val``.
+    whitening : {"eigh", "svd"}
+        Whitening used for the localization and the random controls.
+    gates : Gates, optional
+        Thresholds of the validity checks reported in ``report.findings``.
+
+    Returns
+    -------
+    AuditReport
+        ``print(report)`` explains the verdict; ``report.remedy`` is the
+        certified removal.
+
+    Notes
+    -----
     Heads use a weighted standardization and logistic regression. ``C`` is
     selected on ``val`` by uniform-coupling AUROC unless given; heads are then
     refitted on train and validation together. The control head is fitted
@@ -431,15 +580,32 @@ def audit_paired(
     under the aligned coupling with ``P(view = g | y = 1) = p_shortcut``;
     ``G`` averages over shortcut views. The rank-``K-1`` subspace and the
     random controls (seeded by ``seed``) are localized on ``train`` only.
+
+    ``stress_p_shortcut`` stresses the heads at a different association than
+    they were trained under (default: ``p_shortcut``), for example to trace
+    ``G`` against the training association at a fixed stress.
+    ``control_seed`` draws the random controls from their own seed (default:
+    ``seed``), so a new set of controls leaves the bootstrap unchanged.
     """
 
     gates = Gates() if gates is None else gates
     findings = check_bootstrap(n_bootstrap, gates)
     splits = {"train": train, "test": test} | ({"val": val} if val is not None else {})
+    matrices = {name: _split_matrix(split, name, PairedSplit) for name, split in splits.items()}
+    _same_columns(matrices["train"], matrices["test"])
+    _labels_seen_in_train(train.y, test.y, "y")
+    _labels_seen_in_train(train.views, test.views, "views")
     view_levels = tuple(np.unique(np.asarray(train.views)).tolist()) if view_order is None else tuple(view_order)
     k = len(view_levels)
     rank = k - 1 if rank is None else int(rank)
     encoded = {name: _encode_paired(split, view_levels, y_levels) for name, split in splits.items()}
+    for name in ("train", "val"):
+        shared = np.intersect1d(encoded[name]["r"], encoded["test"]["r"]) if name in encoded else ()
+        if len(shared):
+            raise ValueError(
+                f"{len(shared)} record(s) occur in both {name} and test (for example {_plain(shared[0])!r}); "
+                "keep every record on one side of the split."
+            )
     if C is None:
         if val is None:
             raise ValueError("Pass val= to select C, or fix C.")
@@ -459,7 +625,7 @@ def audit_paired(
 
     tr = encoded["train"]
     subspace = paired_subspace(tr["h"], tr["r"], tr["v"], rank=rank, view_order=range(k), whitening=whitening)
-    controls = random_subspaces(subspace.whitening, rank, n_random, seed=seed)
+    controls = random_subspaces(subspace.whitening, rank, n_random, seed=seed if control_seed is None else control_seed)
 
     te = encoded["test"]
     representations = {FULL: te["h"], TARGETED: subspace.remove(te["h"])}
@@ -471,9 +637,15 @@ def audit_paired(
     record_labels = np.zeros(len(record_ids), dtype=np.int64)
     record_labels[record_codes] = te["y"]
     findings += check_class_counts(record_labels, where="test records", gates=gates)
-    counts = cluster_bootstrap_counts(record_ids, strata=record_labels, n_bootstrap=n_bootstrap, seed=seed)[:, record_codes]
+    if test.clusters is None:
+        counts = cluster_bootstrap_counts(record_ids, strata=record_labels, n_bootstrap=n_bootstrap, seed=seed)[:, record_codes]
+    else:  # whole clusters, keeping every (label, view) cell represented
+        test_clusters = np.asarray(test.clusters)
+        same_length(embeddings=te["h"], clusters=test_clusters)
+        counts = cluster_bootstrap_counts(test_clusters, n_bootstrap=n_bootstrap, seed=seed, support=k * te["y"] + te["v"])
 
-    tables = {(g, regime): designed_coupling_table(k, g, p_shortcut, regime) for g in range(k) for regime in CORE_REGIMES}
+    p_stress = p_shortcut if stress_p_shortcut is None else stress_p_shortcut
+    tables = {(g, regime): designed_coupling_table(k, g, p_stress, regime) for g in range(k) for regime in CORE_REGIMES}
     weights = {key: restored_weights(te["y"], te["v"], counts, table) for key, table in tables.items()}
 
     def auc(name, rep, g, regime, point_only=False):
@@ -504,6 +676,8 @@ def audit_paired(
                                   for rep in (FULL, TARGETED)},
         "view_order": view_levels,
         "control_drop": control_drop,
+        # how often each test row's record is drawn (row 0 is the point estimate), to score other heads on the same draws
+        "bootstrap_counts": counts,
     }
     rows = []
     for g in range(k):
@@ -515,7 +689,8 @@ def audit_paired(
     recover = {}
     if compute_lpi and val is not None:
         va = encoded["val"]
-        result = _lpi(tr["h"], tr["v"], va["h"], va["v"], te["h"], te["v"], test_clusters=te["r"],
+        result = _lpi(tr["h"], tr["v"], va["h"], va["v"], te["h"], te["v"],
+                      test_clusters=te["r"] if test.clusters is None else np.asarray(test.clusters),
                       n_bootstrap=max(n_bootstrap, 1), confidence_level=confidence_level)
         recover = {"lpi_bits": result.bits, "lpi_ci": (result.ci_low, result.ci_high), "lpi_max_bits": result.baseline_bits}
         details["lpi"] = result
@@ -532,7 +707,7 @@ def audit_paired(
         aurocs=pd.DataFrame(rows),
         details=details,
         findings=findings,
-        remedy=Remedy(subspace),
+        removal=Remedy(subspace),
         rank=rank,
         epsilon=epsilon,
         delta=delta,
@@ -557,7 +732,10 @@ def _encode_paired(split: PairedSplit, view_levels, y_levels) -> dict:
 def _concat(a: dict, b: dict) -> dict:
     overlap = np.intersect1d(a["r"], b["r"])
     if overlap.size:
-        raise ValueError("Train and validation records must be disjoint.")
+        raise ValueError(
+            f"{overlap.size} record(s) occur in both train and val (for example {_plain(overlap[0])!r}); "
+            "keep every record on one side of the split."
+        )
     return {key: np.concatenate([a[key], b[key]]) for key in a}
 
 
@@ -602,13 +780,15 @@ def _paired_contrast(control, exposed, values, layout, record_labels) -> float:
 
 def _assemble(*, mode, g_full, g_targeted, g_random, utility, utility_before, utility_after, utility_metric,
               recover, aurocs, details, rank, epsilon, delta, confidence_level, n_bootstrap, findings,
-              remedy=None) -> AuditReport:
+              removal=None) -> AuditReport:
     emit(findings)
     g_full, g_targeted, utility = (np.atleast_1d(np.asarray(x, dtype=np.float64)) for x in (g_full, g_targeted, utility))
     has_draws = n_bootstrap > 0
     g_ci = percentile_interval(g_full[1:], confidence_level) if has_draws else (float("nan"),) * 2
     g_after_ci = percentile_interval(g_targeted[1:], confidence_level) if has_draws else (float("nan"),) * 2
     utility_ci = percentile_interval(utility[1:], confidence_level) if has_draws else (float("nan"),) * 2
+    if has_draws:  # audits of one cohort with the same seed share their bootstrap, so these draws pair up
+        details = {**details, "bootstrap_draws": {"G": g_full[1:], "G_after": g_targeted[1:], "utility_change": utility[1:]}}
     decision = decide(
         G=float(g_full[0]),
         G_ci_low=g_ci[0] if has_draws else None,
@@ -640,7 +820,8 @@ def _assemble(*, mode, g_full, g_targeted, g_random, utility, utility_before, ut
         aurocs=aurocs,
         details=details,
         findings=tuple(findings),
-        remedy=remedy,
+        remedy=removal if decision.verdict is Verdict.REMEDY_CERTIFIED else None,
+        removal=removal,
     )
 
 

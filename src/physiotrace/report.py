@@ -26,12 +26,23 @@ class AuditReport:
     below every value in ``G_random`` and the lower bound of
     ``utility_change_ci`` is at least ``-delta``.
 
-    ``remedy`` is the fitted removal; when the verdict is
-    ``REMEDY_CERTIFIED``, ``report.remedy.apply(new_embeddings)`` applies it.
-    It is ``None`` for a cross-fitted audit with several folds (see
-    :func:`physiotrace.observational_remedy`). ``aurocs`` holds every head's
+    ``recover`` holds the conditional provenance AUROC within each target
+    class (observational), or the calibrated LPI of the views with its
+    interval and ``lpi_max_bits``, the most LPI can be (paired).
+
+    ``remedy`` is the certified removal: ``report.remedy.apply(new_embeddings)``
+    applies it. It is ``None`` unless the verdict is ``REMEDY_CERTIFIED``, and
+    for a cross-fitted audit with several folds, which fits one removal per
+    fold (see :func:`physiotrace.observational_remedy`). ``removal`` is the
+    evaluated removal whatever the verdict, for analysis only, for example to
+    evaluate another utility metric; do not deploy it unless certified. ``aurocs`` holds every head's
     AUROC in every regime, ``findings`` the validity checks, ``details`` the
-    label coding (``levels``) and per-fold or paired extras.
+    label coding (``levels``), per-fold or paired extras, and the bootstrap
+    draws of ``G``, ``G_after`` and ``utility_change`` (``bootstrap_draws``);
+    audits of the same records with the same ``seed`` share their draws, so
+    differences between them are paired. A paired audit also keeps
+    ``bootstrap_counts``, the multiplicity of each test row in each draw (row
+    0 is the point estimate), to evaluate other metrics on the same draws.
     """
 
     mode: str
@@ -56,6 +67,7 @@ class AuditReport:
     details: dict = field(default_factory=dict)
     findings: tuple = ()
     remedy: Remedy | None = None
+    removal: Remedy | None = None
 
     @property
     def verdict(self) -> Verdict:
@@ -129,10 +141,16 @@ class AuditReport:
         )
         lines.append(
             f"            safe: {'yes' if d.safe else 'no'}"
-            f" ({self.utility_metric} change {self.utility_change:+.4f}{ci(self.utility_change_ci)}, delta = {self.delta:g})"
+            f" (change in {self.utility_metric}: {self.utility_change:+.4f}{ci(self.utility_change_ci)};"
+            f" lower bound must be >= -{self.delta:g})"
         )
-        if d.specific and d.safe and self.remedy is not None:
+        if self.remedy is not None:
             lines.append("  Apply     report.remedy.apply(new_embeddings)")
+        elif d.specific and d.safe:  # certified, but one removal per fold
+            lines.append(f"  Deploy    fit one removal on all records: pt.observational_remedy(embeddings, y, u, rank={self.rank})")
+        else:
+            lines.append("  Next      do not deploy this removal (report.removal is for analysis only); retrain the head "
+                         "with independence weights, or reduce the association in the training data")
         return "\n".join(lines + self._finding_lines())
 
     def _finding_lines(self) -> list[str]:
@@ -143,6 +161,8 @@ class AuditReport:
 
     def __str__(self) -> str:
         return self.summary()
+
+    __repr__ = __str__  # a notebook shows the summary, not every array
 
 
 __all__ = ["AuditReport"]

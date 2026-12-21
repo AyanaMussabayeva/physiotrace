@@ -16,7 +16,8 @@ import numpy as np
 from sklearn.linear_model import LogisticRegression
 from sklearn.preprocessing import StandardScaler
 
-from ._validation import as_codes, as_matrix, same_length
+from ._validation import as_codes, as_matrix, encode, same_length
+from .heads import logistic_regression
 from .weights import independence_weights
 
 
@@ -28,6 +29,9 @@ class Whitening:
     matrix: np.ndarray
     inverse_matrix: np.ndarray
     rank: int
+
+    def __repr__(self) -> str:
+        return f"Whitening(dim={len(self.mean)}, rank={self.rank})"
 
     @classmethod
     def fit(cls, values, *, method: str = "eigh") -> "Whitening":
@@ -97,6 +101,9 @@ class Subspace:
     def rank(self) -> int:
         return int(self.basis.shape[1])
 
+    def __repr__(self) -> str:
+        return f"Subspace(rank={self.rank}, dim={len(self.whitening.mean)})"
+
     def remove(self, values) -> np.ndarray:
         """Remove the subspace from each row and return embeddings in the coordinates they came in.
 
@@ -131,6 +138,9 @@ class Remedy:
     subspace: Subspace
     scaler: StandardScaler | None = None  # training standardization of the observational audit; None for paired
 
+    def __repr__(self) -> str:
+        return f"Remedy(rank={self.subspace.rank}, dim={len(self.subspace.whitening.mean)})"
+
     def apply(self, embeddings) -> np.ndarray:
         if hasattr(embeddings, "detach"):  # torch tensor
             embeddings = embeddings.detach().cpu().numpy()
@@ -150,7 +160,8 @@ def observational_remedy(embeddings, y, u, *, rank: int = 1, C: float = 1.0) -> 
     conditionally on the target, exactly as the audit does on its training
     records. Use it to deploy after a cross-fitted audit, which fits one
     removal per fold and so returns none: fit here on all records with the
-    audited ``rank`` and ``C``. ``y`` and ``u`` are 0/1 codes.
+    audited ``rank`` and ``C``. ``y`` and ``u`` may hold any two labels each,
+    as in the audit; the removal does not depend on how they are coded.
     """
 
     h = as_matrix(embeddings, name="embeddings")
@@ -233,12 +244,15 @@ def conditional_direction(
     probe is refitted ``rank - 1`` more times, each time on the whitened
     residuals with the directions found so far projected out, and the normals
     form an orthonormal basis. Returns the subspace and the first probe (which
-    acts on whitened residuals).
+    acts on whitened residuals). ``y`` and ``u`` may hold any labels (``u``
+    two groups); the removal does not depend on how they are coded.
     """
 
     h = as_matrix(embeddings, name="embeddings")
-    y = as_codes(y, name="y")
-    u = as_codes(u, name="u", n_levels=2)
+    y, _ = encode(y)
+    u, u_levels = encode(u)
+    if len(u_levels) != 2:
+        raise ValueError(f"u must have two groups; found {len(u_levels)} {list(u_levels)[:6]}.")
     same_length(embeddings=h, y=y, u=u)
     residual = h - class_means(h, y)[y]
     whitening = Whitening.fit(residual)
@@ -253,7 +267,7 @@ def conditional_direction(
     first_probe = None
     for _ in range(rank):
         values = whitened - (whitened @ basis) @ basis.T
-        probe = LogisticRegression(C=C, solver="lbfgs", max_iter=max_iter, tol=tol)
+        probe = logistic_regression(C, solver="lbfgs", max_iter=max_iter, tol=tol)
         probe.fit(values, u, sample_weight=weights)
         first_probe = probe if first_probe is None else first_probe
         direction = probe.coef_.reshape(-1)

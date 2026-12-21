@@ -124,3 +124,145 @@ def test_scores_instead_of_embeddings_are_rejected():
     logits = lambda s: pt.Split(s.embeddings[:, :1], s.y, s.u, s.clusters)  # noqa: E731
     with pytest.raises(ValueError, match="penultimate layer"):
         pt.audit_observational(logits(train), logits(test))
+
+
+def test_bootstrap_draws_give_the_intervals_and_pair_across_audits():
+    data = make_observational(n=1_500, dim=12, seed=5)
+    run = lambda h, seed=7: pt.audit_observational_crossfit(  # noqa: E731
+        h, data.y, data.u, folds=data.folds, clusters=data.clusters, n_bootstrap=200, n_random=5, seed=seed
+    )
+    full, part, unpaired = run(data.embeddings), run(data.embeddings[:, :10]), run(data.embeddings[:, :10], seed=8)
+    draws = full.details["bootstrap_draws"]
+    assert draws["G"].shape == (200,)
+    assert np.allclose(np.percentile(draws["G"], [2.5, 97.5]), full.G_ci)
+    # same records and seed: each draw resamples the same patients in both audits, so the draws co-vary
+    paired = np.corrcoef(draws["G"], part.details["bootstrap_draws"]["G"])[0, 1]
+    other = np.corrcoef(draws["G"], unpaired.details["bootstrap_draws"]["G"])[0, 1]
+    assert paired > 0.4 and abs(other) < 0.2
+
+
+def test_missing_values_are_imputed_from_training_folds_only():
+    data = make_observational(n=1_500, dim=12, seed=5)
+    options = dict(folds=data.folds, clusters=data.clusters, n_bootstrap=100, n_random=5)
+    complete = pt.audit_observational_crossfit(data.embeddings, data.y, data.u, **options)
+    same = pt.audit_observational_crossfit(data.embeddings, data.y, data.u, impute_missing=True, **options)
+    assert same.G == complete.G and same.G_after == complete.G_after
+
+    holes = data.embeddings.copy()
+    holes[np.random.default_rng(0).random(holes.shape) < 0.1] = np.nan
+    with pytest.raises(ValueError, match="non-finite"):
+        pt.audit_observational_crossfit(holes, data.y, data.u, **options)
+    imputed = pt.audit_observational_crossfit(holes, data.y, data.u, impute_missing=True, **options)
+    assert np.isfinite(imputed.G) and imputed.verdict == complete.verdict
+
+    # fill by hand with each fold's training medians and get the same audit, fold by fold
+    for fold in np.unique(data.folds):
+        test = data.folds == fold
+        filled = holes.copy()
+        medians = np.nanmedian(holes[~test], axis=0)
+        filled[np.isnan(filled)] = np.take(medians, np.nonzero(np.isnan(filled))[1])
+        by_hand = pt.audit_observational_crossfit(filled, data.y, data.u, test_folds=[fold], **options)
+        inside = pt.audit_observational_crossfit(holes, data.y, data.u, test_folds=[fold], impute_missing=True, **options)
+        assert by_hand.G == inside.G
+
+
+def test_paired_audit_exposes_its_bootstrap_counts():
+    train, val, test = make_paired(n_records=300, seed=4)
+    report = pt.audit_paired(train, test, val=val, n_bootstrap=50, n_random=3, compute_lpi=False)
+    counts = report.details["bootstrap_counts"]
+    assert counts.shape == (51, len(test.y)) and np.all(counts[0] == 1)
+    assert report.details["bootstrap_draws"]["G"].shape == (50,)
+
+
+def test_paired_stress_association_and_control_seed_are_separate():
+    train, val, test = make_paired(n_records=300, seed=4)
+    options = dict(val=val, n_bootstrap=50, n_random=5, compute_lpi=False, seed=3)
+    base = pt.audit_paired(train, test, **options)
+    same = pt.audit_paired(train, test, stress_p_shortcut=0.6, control_seed=3, **options)
+    assert same.G == base.G and np.array_equal(same.G_random, base.G_random)
+    milder = pt.audit_paired(train, test, stress_p_shortcut=0.45, **options)
+    assert milder.details["C"] == base.details["C"] and milder.G < base.G  # same heads, weaker stress
+    other = pt.audit_paired(train, test, control_seed=99, **options)
+    assert other.G == base.G and np.array_equal(other.G_ci, base.G_ci) and not np.array_equal(other.G_random, base.G_random)
+
+
+def test_paired_cluster_bootstrap_resamples_whole_clusters():
+    train, val, test = make_paired(n_records=300, seed=4)
+    groups = pt.PairedSplit(test.embeddings, test.y, test.views, test.records,
+                            clusters=np.asarray(test.records) // 10)  # ten records per cluster
+    options = dict(val=val, n_bootstrap=200, n_random=5, compute_lpi=False, seed=3)
+    unit, clustered = pt.audit_paired(train, test, **options), pt.audit_paired(train, groups, **options)
+    assert unit.G == clustered.G and unit.G_after == clustered.G_after
+    assert not np.array_equal(unit.G_ci, clustered.G_ci)
+    counts = clustered.details["bootstrap_counts"]
+    clusters = np.asarray(groups.clusters)
+    for c in np.unique(clusters)[:5]:  # members of one cluster are always drawn together
+        assert (counts[:, clusters == c] == counts[:, clusters == c][:, :1]).all()
+
+
+def test_custom_localization_replaces_only_the_removal():
+    data = make_observational(n=1_500, dim=12, seed=5)
+    options = dict(folds=data.folds, clusters=data.clusters, n_bootstrap=100, n_random=5)
+    default = pt.audit_observational_crossfit(data.embeddings, data.y, data.u, **options)
+    ours = lambda z, y, u, rank, C: pt.intervene.conditional_direction(z, y, u, rank=rank, C=C)[0]  # noqa: E731
+    same = pt.audit_observational_crossfit(data.embeddings, data.y, data.u, localize=ours, **options)
+    assert same.G_after == default.G_after and np.array_equal(same.G_random, default.G_random)
+
+    def marginal(z, y, u, rank, C):  # whitened cross-covariance with u: removes all linear u information
+        whitening = pt.intervene.Whitening.fit(z)
+        direction = (whitening.transform(z) - whitening.transform(z).mean(0)).T @ (u - u.mean())
+        return pt.intervene.Subspace(whitening, (direction / np.linalg.norm(direction))[:, None])
+
+    other = pt.audit_observational_crossfit(data.embeddings, data.y, data.u, localize=marginal, **options)
+    assert other.G == default.G and other.G_after != default.G_after
+    assert other.recover == default.recover  # Recover stays the conditional localization's
+    with pytest.raises(ValueError, match="Subspace of rank 1"):
+        pt.audit_observational_crossfit(data.embeddings, data.y, data.u, localize=lambda *a, **k: None, **options)
+
+
+def test_remedy_is_given_only_when_certified():
+    data = make_observational(n=2_000, dim=16, seed=11, entangled=True, odds_ratio=20.0, provenance_strength=3.0)
+    report = pt.audit_observational(*data.train_test(), n_bootstrap=200, n_random=10)
+    assert report.verdict == pt.Verdict.REMEDY_NOT_CERTIFIED
+    assert report.remedy is None and report.removal is not None  # the evaluated removal stays available for analysis
+    assert "do not deploy" in report.summary()
+    certified = observational()
+    assert certified.remedy is certified.removal is None  # cross-fitted: one removal per fold
+    assert "pt.observational_remedy" in certified.summary()
+
+
+def test_paired_test_records_must_not_occur_in_train():
+    train, val, test = make_paired(n_records=300, seed=4)
+    leaky = pt.PairedSplit(train.embeddings, train.y, train.views, train.records)
+    with pytest.raises(ValueError, match="both train and test"):
+        pt.audit_paired(train, leaky, val=val)
+
+
+def test_input_mistakes_name_the_split_and_the_fix():
+    train, test = make_observational(n=1_000, dim=8, seed=3).train_test()
+    short = pt.Split(test.embeddings, test.y[:-1], test.u, test.clusters)
+    with pytest.raises(ValueError, match="test.y"):
+        pt.audit_observational(train, short)
+    with pytest.raises(ValueError, match="columns"):
+        pt.audit_observational(train, pt.Split(test.embeddings[:, :-1], test.y, test.u, test.clusters))
+    with pytest.raises(ValueError, match="never occurs in train"):
+        pt.audit_observational(train, pt.Split(test.embeddings, np.where(test.y == 1, 2, 0), test.u, test.clusters))
+    with pytest.raises(ValueError, match="both train and test, or for neither"):
+        pt.audit_observational(train, pt.Split(test.embeddings, test.y, test.u))
+    with pytest.raises(TypeError, match="epsilonn"):
+        pt.audit_observational(train, test, epsilonn=0.01)
+    with pytest.raises(TypeError, match="must be a Split"):
+        pt.audit_observational(train, (test.embeddings, test.y, test.u))
+    paired_train, _, paired_test = make_paired(n_records=200, seed=4)
+    with pytest.raises(TypeError, match="must be a PairedSplit"):
+        pt.audit_paired(train, paired_test, C=1.0)
+
+
+def test_removal_building_blocks_accept_any_labels():
+    data = make_observational(n=1_500, dim=12, seed=5)
+    codes = pt.observational_remedy(data.embeddings, data.y, data.u)
+    labels = pt.observational_remedy(data.embeddings, np.where(data.y == 1, "abnormal", "normal"),
+                                     np.where(data.u == 1, "device B", "device A"))
+    assert np.allclose(codes.apply(data.embeddings), labels.apply(data.embeddings))
+    with pytest.raises(ValueError, match="encode labels first"):
+        pt.cell_weights(np.array(["a", "b"]), np.array([0, 1]), np.full((2, 2), 0.25))
